@@ -1,0 +1,3 @@
+#!/bin/sh
+# Convenience wrapper installed as /usr/local/bin/hpmcu-linux
+exec python3 -u /opt/hpmcu-linux/hpmcu_service.py "$@"

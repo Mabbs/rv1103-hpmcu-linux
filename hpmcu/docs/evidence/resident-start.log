@@ -1,0 +1,9 @@
+hpmcu-linux: starting resident HPMCU Linux (16 MB, boot wait 17s)...
+  == captured 3272 console bytes -> /opt/hpmcu-linux/boot.log ==
+  [   10.684159] hpmcucon: ttyHPM0 registered (tty_port + flip buffers, RX poll 10ms, SRAM rings 0xff6f4000/0xff6f5000)
+  [   11.079456] Run /init as init process
+  [   12.760644] HPMCU-BOOT: minimal BusyBox init, devtmpfs mounted
+hpmcu-linux: started in 18.9s; resident and detached from this terminal.
+  HPMCU out of reset, boot address 0xff6c0000, timer ticks=1591
+  enter with: hpmcu-linux enter   (exit in hush only logs out)
+  stop with:  hpmcu-linux stop

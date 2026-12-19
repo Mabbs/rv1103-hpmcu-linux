@@ -13,6 +13,17 @@
 #include "modpost.h"
 #include "devicetable-offsets.h"
 
+/*
+ * HPMCU macOS host-build portability: the Darwin SDK (already pulled in by
+ * modpost.h above) defines uuid_t as __darwin_uuid_t (unsigned char[16]) in
+ * <sys/_types/_uuid_t.h>, which collides with the kernel's own
+ * "typedef struct { __u8 b[16]; } uuid_t" below and with the uuid field in
+ * mod_devicetable.h. Rename ours while building this host-only tool on Apple.
+ */
+#ifdef __APPLE__
+#define uuid_t linux_uuid_t
+#endif
+
 /* We use the ELF typedefs for kernel_ulong_t but bite the bullet and
  * use either stdint.h or inttypes.h for the rest. */
 #if KERNEL_ELFCLASS == ELFCLASS32

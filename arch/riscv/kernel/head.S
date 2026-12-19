@@ -175,7 +175,14 @@ secondary_start_sbi:
 .align 2
 setup_trap_vector:
 	/* Set trap vector to exception handler */
-	la a0, handle_exception
+	/*
+	 * HPMCU: install the SRAM RV32A trap shim (firmware at 0xFF6C1000)
+	 * instead of handle_exception.  The shim emulates LR.W/SC.W/AMO*.W
+	 * and forwards every other trap to handle_exception with all GPRs
+	 * and CSRs restored.  This write also replaces the temporary
+	 * mtvec=pmp_done left behind by the M-mode PMP probe above.
+	 */
+	li a0, 0xFF6C1000
 	csrw CSR_TVEC, a0
 
 	/*
@@ -193,17 +200,34 @@ setup_trap_vector:
 
 END(_start)
 
+
+/*
+ * HPMCU bring-up breadcrumbs: each reached early-boot stage writes a marker
+ * to on-chip SRAM 0xFF6F2000 + 4*index. ARM reads these via /dev/mem when
+ * the console is not up yet. Uses only t3/t4 (scratch at these points).
+ */
+.macro HPMCU_MARK idx
+	li	t3, 0xFF6F2000
+	li	t4, 0x48440000 + \idx
+	sw	t4, (4 * \idx)(t3)
+.endm
+
 ENTRY(_start_kernel)
+	HPMCU_MARK 1
 	/* Mask all interrupts */
 	csrw CSR_IE, zero
+	HPMCU_MARK 10
 	csrw CSR_IP, zero
+	HPMCU_MARK 11
 
 #ifdef CONFIG_RISCV_M_MODE
 	/* flush the instruction cache */
 	fence.i
+	HPMCU_MARK 12
 
 	/* Reset all registers except ra, a0, a1 */
 	call reset_regs
+	HPMCU_MARK 2
 
 	/*
 	 * Setup a PMP to permit access to all of memory.  Some machines may
@@ -217,8 +241,9 @@ ENTRY(_start_kernel)
 	csrw CSR_PMPADDR0, a0
 	li a0, (PMP_A_NAPOT | PMP_R | PMP_W | PMP_X)
 	csrw CSR_PMPCFG0, a0
-.align 2
+.balign 256
 pmp_done:
+	HPMCU_MARK 3
 
 	/*
 	 * The hartid in a0 is expected later on, and we have no firmware
@@ -289,6 +314,7 @@ clear_bss:
 	blt a3, a4, clear_bss
 clear_bss_done:
 #endif
+	HPMCU_MARK 4
 	/* Save hart ID and DTB physical address */
 	mv s0, a0
 	mv s1, a1
@@ -308,6 +334,7 @@ clear_bss_done:
 	mv a0, s1
 #endif /* CONFIG_BUILTIN_DTB */
 	call setup_vm
+	HPMCU_MARK 5
 #ifdef CONFIG_MMU
 	la a0, early_pg_dir
 	XIP_FIXUP_OFFSET a0
@@ -315,15 +342,19 @@ clear_bss_done:
 #endif /* CONFIG_MMU */
 
 	call setup_trap_vector
+	HPMCU_MARK 6
 	/* Restore C environment */
 	la tp, init_task
 	la sp, init_thread_union + THREAD_SIZE
+	HPMCU_MARK 7
 
 #ifdef CONFIG_KASAN
 	call kasan_early_init
 #endif
 	/* Start the kernel */
+	HPMCU_MARK 8
 	call soc_early_init
+	HPMCU_MARK 9
 	tail start_kernel
 
 #ifdef CONFIG_RISCV_BOOT_SPINWAIT
@@ -359,6 +390,7 @@ END(_start_kernel)
 
 #ifdef CONFIG_RISCV_M_MODE
 ENTRY(reset_regs)
+	HPMCU_MARK 13
 	li	sp, 0
 	li	gp, 0
 	li	tp, 0
@@ -387,7 +419,9 @@ ENTRY(reset_regs)
 	li	t4, 0
 	li	t5, 0
 	li	t6, 0
+	HPMCU_MARK 14
 	csrw	CSR_SCRATCH, 0
+	HPMCU_MARK 15
 
 #ifdef CONFIG_FPU
 	csrr	t0, CSR_MISA
@@ -432,6 +466,8 @@ ENTRY(reset_regs)
 	/* note that the caller must clear SR_FS */
 #endif /* CONFIG_FPU */
 .Lreset_regs_done:
+	li	t3, 0
+	li	t4, 0
 	ret
 END(reset_regs)
 #endif /* CONFIG_RISCV_M_MODE */

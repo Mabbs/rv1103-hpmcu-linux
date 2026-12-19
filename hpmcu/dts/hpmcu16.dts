@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Device tree for Linux running in M-mode on the RV1106/RV1103 HPMCU
+ * (SCR1-class RV32IMC core, no MMU, no A extension - A is trap-emulated).
+ *
+ * Memory layout of the reserved 16 MiB DDR window (0x03000000..0x03ffffff):
+ *   0x03000000 .. 0x03feffff  Linux (Image loaded at 0x03000000, heap after _end)
+ *   0x03ff0000 .. 0x03ffffff  DTB (loaded by the SRAM trampoline; a1 = 0x03ff0000)
+ *
+ * The "clint" node describes the SCR1 core timer at 0xFF1E0000, which
+ * drivers/clocksource/timer-clint.c in this tree is adapted for:
+ *   +0x08/+0x0c mtime lo/hi, +0x10/+0x14 mtimecmp lo/hi.
+ * Firmware (linux_boot.S) enables it: CTRL=1, DIV=296 => 297 MHz / 297 = 1 MHz.
+ */
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "riscv-minimal-nommu";
+	model = "Luckfox Pico Plus HPMCU RV1106 noMMU Linux";
+
+	chosen {
+		bootargs = "rw earlycon=uart8250,mmio32,0xff4c0000 console=ttyS0,115200n8";
+	};
+
+	memory@3000000 {
+		device_type = "memory";
+		reg = <0x0 0x03000000 0x0 0x01000000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <1000000>;
+
+		cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			status = "okay";
+			compatible = "riscv";
+			riscv,isa = "rv32imc";
+			mmu-type = "riscv,none";
+
+			cpu_intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+				phandle = <2>;
+			};
+		};
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "simple-bus";
+		ranges;
+
+		/*
+		 * SCR1 machine timer (hardware block is at 0xFF1E0000, NOT a
+		 * SiFive CLINT at 0x2000000). Compatible strings are kept so
+		 * the adapted timer-clint.c binds; the driver never touches
+		 * offset 0 (CTRL) or 4 (DIV): IPI helpers are no-ops on HPMCU.
+		 */
+		clint@ff1e0000 {
+			compatible = "sifive,clint0", "riscv,clint0";
+			reg = <0x0 0xff1e0000 0x0 0x100>;
+			interrupts-extended = <&cpu_intc 3 &cpu_intc 7>;
+		};
+
+		/*
+		 * UART2, shared console with the A7 side. No interrupt: the
+		 * 8250 driver registers a polled TX console (ttyS0) only.
+		 * Clock is 24 MHz, line already configured 115200 8N1.
+		 */
+		uart@ff4c0000 {
+			compatible = "ns16850";
+			reg = <0x0 0xff4c0000 0x0 0x100>;
+			clock-frequency = <24000000>;
+			/* HPMCU bring-up: keep earlycon (cmdline) but do not let the
+			 * runtime 8250 probe touch the UART shared with the A7. */
+			status = "disabled";
+		};
+	};
+};

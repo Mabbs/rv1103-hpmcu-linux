@@ -1,0 +1,43 @@
+[    0.000000] Linux version 6.1.14-hpmcu (mayx@MayxdeiMac.local) (riscv-none-elf-gcc (xPack GNU RISC-V Embedded GCC x86_64) 15.2.0, GNU ld (xPack GNU RISC-V Embedded GCC x86_64) 2.45) #22 Sun Dec 20 01:05:30 CST 2026
+[    0.000000] Machine model: Luckfox Pico Plus HPMCU RV1106 noMMU Linux
+[    0.000000] Forcing kernel command line to: rw earlycon=uart8250,mmio32,0xff4c0000 console=ttyS0,115200n8
+[    0.000000] earlycon: uart8250 at MMIO32 0xff4c0000 (options '')
+[    0.000000] printk: bootconsole [uart8250] enabled
+[    0.000000] Zone ranges:
+[    0.000000]   Normal   [mem 0x0000000003000000-0x0000000003ffffff]
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000003000000-0x0000000003ffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000003000000-0x0000000003ffffff]
+[    0.000000] riscv: base ISA extensions cim
+[    0.000000] riscv: ELF capabilities cim
+[    0.000000] Built 1 zonelists, mobility grouping off.  Total pages: 4064
+[    0.000000] Kernel command line: rw earlycon=uart8250,mmio32,0xff4c0000 console=ttyS0,115200n8
+[    0.000000] Dentry cache hash table entries: 2048 (order: 1, 8192 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.000000] Sorting __ex_table...
+[    0.000000] mem auto-init: stack:off, heap alloc:off, heap free:off
+[    0.000000] Memory: 13312K/16384K available (1496K kernel code, 280K rwdata, 170K rodata, 787K init, 146K bss, 3072K reserved, 0K cma-reserved)
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=1, Nodes=1
+[    0.000000] NR_IRQS: 64, nr_irqs: 64, preallocated irqs: 0
+[    0.000000] riscv-intc: 32 local interrupts mapped
+[    0.000000] clint: clint@ff1e0000: timer running at 1000000 Hz
+[    0.000000] clocksource: clint_clocksource: mask: 0xffffffffffffffff max_cycles: 0x1d854df40, max_idle_ns: 3526361616960 ns
+[    0.000189] sched_clock: 64 bits at 1000kHz, resolution 1000ns, wraps every 2199023255500ns
+[    0.065847] Console: colour dummy device 80x25
+[    0.081797] Calibrating delay loop (skipped), value calculated using timer frequency.. 2.00 BogoMIPS (lpj=10000)
+[    0.106476] pid_max: default: 4096 minimum: 301
+[    0.165921] Mount-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.184555] Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.510374] devtmpfs: initialized
+[    0.752243] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.776924] futex hash table entries: 16 (order: -5, 192 bytes, linear)
+[    1.627288] clocksource: Switched to clocksource clint_clocksource
+[    4.210801] workingset: timestamp_bits=30 max_order=12 bucket_order=0
+[   10.526240] Serial: 8250/16550 driver, 1 ports, IRQ sharing disabled
+[   10.676404] hpmcucon: ttyHPM0 registered (tty_port + flip buffers, RX poll 10ms, SRAM rings 0xff6f4000/0xff6f5000)
+[   10.804331] Warning: unable to open an initial console.
+[   11.038945] Freeing unused kernel image (initmem) memory: 784K
+[   11.053199] This architecture does not have kernel memory protection.
+[   11.070629] Run /init as init process
+[   12.749757] HPMCU-BOOT: minimal BusyBox init, devtmpfs mounted

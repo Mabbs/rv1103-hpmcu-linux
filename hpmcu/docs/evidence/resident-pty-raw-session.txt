@@ -1,0 +1,17 @@
+ENTER_RC=0
+~ # == raw tty attached: type commands; Ctrl-] or 'exit' ends ==
+echo RAW_PTY_SESSION_PID=$$
+RAW_PTY_SESSION_PID=22
+~ # test -t 0 && echo RAW_PTY_IS_A_TTY
+RAW_PTY_IS_A_TTY
+~ # extit
+hush: can't execute 'et': No such file or directory
+~ # ls / | head -4
+exit
+bin
+dev
+etc
+init
+~ # exit
+[hush exited rc=0; HPMCU Linux stays resident]
+

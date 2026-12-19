@@ -34,6 +34,35 @@
 #include <asm/io.h>
 #include <asm/serial.h>
 
+
+/*
+ * HPMCU bring-up debug mirror (not upstream): copy every console byte into a
+ * 4 KiB ring in on-chip SRAM that the ARM control processor can read via
+ * /dev/mem. Layout: u32 head at 0xFF6F0000, bytes wrap at 0xFF6F0004.
+ * SRAM is outside the HPMCU Linux RAM window and is uncached while the
+ * SCR1 cache stays in its reset bypass state.
+ */
+#define HPMCU_DBG_HEAD (*(volatile u32 *)0xFF6F0000UL)
+#define HPMCU_DBG_RING ((volatile u8 *)0xFF6F0004UL)
+#define HPMCU_DBG_MAGIC (*(volatile u32 *)0xFF6F1004UL)
+#define HPMCU_DBG_MAGIC_VAL 0x48504D43U /* "HPMC" */
+static void hpmcu_dbg_write(const char *s, unsigned int count)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		u32 h;
+
+		if (HPMCU_DBG_MAGIC != HPMCU_DBG_MAGIC_VAL) {
+			HPMCU_DBG_HEAD = 0;
+			HPMCU_DBG_MAGIC = HPMCU_DBG_MAGIC_VAL;
+		}
+		h = HPMCU_DBG_HEAD;
+		HPMCU_DBG_RING[h & 0xFFF] = (u8)s[i];
+		HPMCU_DBG_HEAD = h + 1;
+	}
+}
+
 static unsigned int serial8250_early_in(struct uart_port *port, int offset)
 {
 	int reg_offset = offset;
@@ -104,6 +133,7 @@ static void early_serial8250_write(struct console *console,
 	struct earlycon_device *device = console->data;
 	struct uart_port *port = &device->port;
 
+	hpmcu_dbg_write(s, count);
 	uart_console_write(port, s, count, serial_putc);
 }
 

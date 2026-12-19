@@ -1,0 +1,472 @@
+Incremental patch: HPMCU M-mode-only userspace + real tty driver ttyHPM0 + minimal BusyBox hush init
+Base: artifacts/linux-port/src/linux-6.1.14 at build #9 (clean 002a1a26 Image)
+Apply with: patch -p1 < hush-mmode-tty.patch  (paths relative to linux-6.1.14 tree, except hpmcu/exp/shim path which is relative to workspace root)
+
+--- a/arch/riscv/kernel/entry.S.baseline
++++ b/arch/riscv/kernel/entry.S
+@@ -44,7 +44,7 @@
+ 	 * register will contain 0, and we should continue on the current TP.
+ 	 */
+ 	csrrw tp, CSR_SCRATCH, tp
+-	bnez tp, _save_context
++	bnez tp, _save_context_user
+ 
+ _restore_kernel_tpsp:
+ 	csrr tp, CSR_SCRATCH
+@@ -59,10 +59,22 @@
+ #endif
+ 
+ _save_context:
++	/* HPMCU M-mode-only: kernel-origin trap marker in saved x1 (free after store). */
+ 	REG_S sp, TASK_TI_USER_SP(tp)
+ 	REG_L sp, TASK_TI_KERNEL_SP(tp)
+ 	addi sp, sp, -(PT_SIZE_ON_STACK)
+ 	REG_S x1,  PT_RA(sp)
++	li x1, 0
++	j .Lhpmcu_origin_marked
++
++_save_context_user:
++	/* User-origin trap (mscratch held kernel tp, so tp was non-zero above). */
++	REG_S sp, TASK_TI_USER_SP(tp)
++	REG_L sp, TASK_TI_KERNEL_SP(tp)
++	addi sp, sp, -(PT_SIZE_ON_STACK)
++	REG_S x1,  PT_RA(sp)
++	li x1, 1
++.Lhpmcu_origin_marked:
+ 	REG_S x3,  PT_GP(sp)
+ 	REG_S x5,  PT_T0(sp)
+ 	REG_S x6,  PT_T1(sp)
+@@ -103,9 +115,32 @@
+ 
+ 	REG_L s0, TASK_TI_USER_SP(tp)
+ 	csrrc s1, CSR_STATUS, t0
++	/*
++	 * HPMCU has no U-mode: mstatus.MPP is hard-wired to M (probe writes
++	 * 0x80/0x1880 both read back 0x1880).  Record user-origin in the
++	 * software-saved PT_STATUS.MPP bits so ret_from_exception takes the
++	 * user path; restore_all's write still mrets to M-mode as hardware
++	 * requires.
++	 */
++	beqz x1, .Lhpmcu_origin_status_done
++	li t0, SR_MPP
++	not t0, t0
++	and s1, s1, t0
++.Lhpmcu_origin_status_done:
+ 	csrr s2, CSR_EPC
+ 	csrr s3, CSR_TVAL
+ 	csrr s4, CSR_CAUSE
++	/*
++	 * An ecall executed by our M-mode userspace reports mcause=11
++	 * (environment call from M-mode).  For user-origin traps normalize
++	 * it to EXC_SYSCALL (8) so the existing syscall dispatch handles it.
++	 * Kernel-origin ecalls keep cause 11 and still go to do_trap_ecall_m.
++	 */
++	li t0, 11
++	bne s4, t0, .Lhpmcu_cause_normalized
++	beqz x1, .Lhpmcu_cause_normalized
++	li s4, EXC_SYSCALL
++.Lhpmcu_cause_normalized:
+ 	csrr s5, CSR_SCRATCH
+ 	REG_S s0, PT_SP(sp)
+ 	REG_S s1, PT_STATUS(sp)
+--- a/drivers/tty/hpmcucon.c
++++ b/drivers/tty/hpmcucon.c
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * hpmcucon.c - real tty driver for the RV1103 HPMCU bring-up Linux.
++ *
++ * The HPMCU has no usable runtime 8250 ttyS0, so this driver surfaces the
++ * two SRAM rings used by the ARM-side bridge as a standard tty device:
++ *
++ *     /dev/ttyHPM0   (tty driver "hpmcu_tty", type serial)
++ *
++ *   0xFF6F4000 TX ring: HPMCU writes, ARM reads
++ *   0xFF6F5000 RX ring: ARM writes, HPMCU reads
++ *   each: { u32 head; u32 tail; u8 data[2048]; }
++ *
++ * TX is written by tty->ops->write into the SRAM ring; write_room reports
++ * free space and the RX poll timer calls tty_wakeup() so the tty core can
++ * resume writers after the ARM bridge drains bytes.
++ *
++ * RX is polled every jiffy (10 ms at HZ=100) while the port is active.
++ * Polled bytes go through tty_insert_flip_string()/tty_flip_buffer_push(),
++ * i.e. the normal tty flip buffers and line discipline.  Consequently the
++ * device supports termios, canonical mode, echo, erase/kill, ISIG signals,
++ * line editing and hush's own prompt exactly like a serial console.  The
++ * ARM side simply needs to move bytes between the rings and its terminal.
++ *
++ * This is still a bring-up console: no hardware flow control/modem lines,
++ * no DMA, and RX is polled rather than interrupt driven.
++ */
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/jiffies.h>
++#include <linux/sched.h>
++#include <linux/timer.h>
++#include <linux/tty.h>
++#include <linux/tty_flip.h>
++#include <linux/tty_port.h>
++
++#define HPMCUCON_OUT_ADDR	0xFF6F4000UL
++#define HPMCUCON_IN_ADDR	0xFF6F5000UL
++#define HPMCUCON_CAP		2048
++#define HPMCUCON_MASK		(HPMCUCON_CAP - 1)
++
++struct hpmcucon_ring {
++	u32 head;
++	u32 tail;
++	u8 data[HPMCUCON_CAP];
++};
++
++static struct tty_driver *hpmcu_tty_driver;
++static struct tty_port hpmcu_tty_port;
++static struct timer_list hpmcu_rx_timer;
++
++static inline struct hpmcucon_ring __iomem *hpmcu_tx_ring(void)
++{
++	return (void __iomem *)HPMCUCON_OUT_ADDR;
++}
++
++static inline struct hpmcucon_ring __iomem *hpmcu_rx_ring(void)
++{
++	return (void __iomem *)HPMCUCON_IN_ADDR;
++}
++
++/* Bytes queued in a ring (head/tail are free-running u32 counters). */
++static inline u32 hpmcu_ring_used(struct hpmcucon_ring __iomem *r)
++{
++	u32 h = readl(&r->head);
++	u32 t = readl(&r->tail);
++
++	return h - t;
++}
++
++static int hpmcu_tty_open(struct tty_struct *tty, struct file *filp)
++{
++	return tty_port_open(&hpmcu_tty_port, tty, filp);
++}
++
++static void hpmcu_tty_close(struct tty_struct *tty, struct file *filp)
++{
++	tty_port_close(&hpmcu_tty_port, tty, filp);
++}
++
++static void hpmcu_tty_hangup(struct tty_struct *tty)
++{
++	tty_port_hangup(&hpmcu_tty_port);
++}
++
++static int hpmcu_tty_write(struct tty_struct *tty, const unsigned char *buf,
++			   int count)
++{
++	struct hpmcucon_ring __iomem *r = hpmcu_tx_ring();
++	int done = 0;
++	u32 h, t;
++
++	while (done < count) {
++		h = readl(&r->head);
++		t = readl(&r->tail);
++		if ((u32)(h - t) >= HPMCUCON_CAP)
++			break;		/* tty core retries after write_wakeup */
++		writeb(buf[done], &r->data[h & HPMCUCON_MASK]);
++		wmb();
++		writel(h + 1, &r->head);
++		done++;
++	}
++	return done;
++}
++
++static unsigned int hpmcu_tty_write_room(struct tty_struct *tty)
++{
++	u32 used = hpmcu_ring_used(hpmcu_tx_ring());
++
++	return used >= HPMCUCON_CAP ? 0 : HPMCUCON_CAP - used;
++}
++
++static unsigned int hpmcu_tty_chars_in_buffer(struct tty_struct *tty)
++{
++	return hpmcu_ring_used(hpmcu_tx_ring());
++}
++
++static void hpmcu_tty_flush_buffer(struct tty_struct *tty)
++{
++	/* ARM is the consumer; it will drain up to the published head. */
++	tty_wakeup(tty);
++}
++
++static void hpmcu_tty_set_termios(struct tty_struct *tty,
++				  const struct ktermios *old)
++{
++	/* Line discipline and tty core implement termios; UART framing is N/A. */
++}
++
++/* Poll the RX SRAM ring and feed received bytes into the tty flip buffers. */
++static void hpmcu_rx_poll(struct timer_list *unused)
++{
++	struct hpmcucon_ring __iomem *r = hpmcu_rx_ring();
++	struct tty_struct *tty;
++	u8 buf[64];
++	u32 h, t;
++	int n = 0;
++
++	h = readl(&r->head);
++	t = readl(&r->tail);
++	if ((u32)(h - t) > HPMCUCON_CAP)
++		t = h - HPMCUCON_CAP;	/* recover from a producer overrun */
++	rmb();
++	while (t != h && n < sizeof(buf)) {
++		buf[n++] = readb(&r->data[t & HPMCUCON_MASK]);
++		t++;
++	}
++	if (n) {
++		/* Publish consumed tail only after reading the data. */
++		rmb();
++		writel(t, &r->tail);
++		tty_insert_flip_string(&hpmcu_tty_port, buf, n);
++		tty_flip_buffer_push(&hpmcu_tty_port);
++	}
++
++	tty = hpmcu_tty_port.tty;
++	if (tty)
++		tty_wakeup(tty);	/* TX space may have been freed by ARM */
++
++	mod_timer(&hpmcu_rx_timer, jiffies + 1);
++}
++
++static int hpmcu_tty_activate(struct tty_port *port, struct tty_struct *tty)
++{
++	/* Start the 10 ms RX poll timer when the first user opens the tty. */
++	mod_timer(&hpmcu_rx_timer, jiffies + 1);
++	return 0;
++}
++
++static void hpmcu_tty_shutdown(struct tty_port *port)
++{
++	del_timer_sync(&hpmcu_rx_timer);
++}
++
++static const struct tty_port_operations hpmcu_tty_port_ops = {
++	.activate = hpmcu_tty_activate,
++	.shutdown = hpmcu_tty_shutdown,
++};
++
++static const struct tty_operations hpmcu_tty_ops = {
++	.open		= hpmcu_tty_open,
++	.close		= hpmcu_tty_close,
++	.hangup		= hpmcu_tty_hangup,
++	.write		= hpmcu_tty_write,
++	.write_room	= hpmcu_tty_write_room,
++	.chars_in_buffer = hpmcu_tty_chars_in_buffer,
++	.flush_buffer	= hpmcu_tty_flush_buffer,
++	.set_termios	= hpmcu_tty_set_termios,
++};
++
++static int __init hpmcu_tty_init(void)
++{
++	struct hpmcucon_ring __iomem *tx = hpmcu_tx_ring();
++	struct hpmcucon_ring __iomem *rx = hpmcu_rx_ring();
++	struct tty_driver *driver;
++	int ret;
++
++	writel(0, &tx->head);
++	writel(0, &tx->tail);
++	writel(0, &rx->head);
++	writel(0, &rx->tail);
++	wmb();
++
++	tty_port_init(&hpmcu_tty_port);
++	hpmcu_tty_port.ops = &hpmcu_tty_port_ops;
++	timer_setup(&hpmcu_rx_timer, hpmcu_rx_poll, 0);
++
++	driver = tty_alloc_driver(1, TTY_DRIVER_RESET_TERMIOS |
++				  TTY_DRIVER_REAL_RAW);
++	if (IS_ERR(driver)) {
++		ret = PTR_ERR(driver);
++		goto err_port;
++	}
++	driver->driver_name = "hpmcu_tty";
++	driver->name = "ttyHPM";
++	driver->major = 0;
++	driver->minor_start = 0;
++	driver->type = TTY_DRIVER_TYPE_SERIAL;
++	driver->subtype = SERIAL_TYPE_NORMAL;
++	driver->init_termios = tty_std_termios;
++	tty_set_operations(driver, &hpmcu_tty_ops);
++	tty_port_link_device(&hpmcu_tty_port, driver, 0);
++
++	ret = tty_register_driver(driver);
++	if (ret) {
++		pr_err("hpmcucon: tty_register_driver failed: %d\n", ret);
++		tty_driver_kref_put(driver);
++		goto err_port;
++	}
++	hpmcu_tty_driver = driver;
++	pr_info("hpmcucon: ttyHPM0 registered (tty_port + flip buffers, RX poll 10ms, SRAM rings %#lx/%#lx)\n",
++		HPMCUCON_OUT_ADDR, HPMCUCON_IN_ADDR);
++	return 0;
++
++err_port:
++	tty_port_destroy(&hpmcu_tty_port);
++	return ret;
++}
++
++device_initcall(hpmcu_tty_init);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("HPMCU SRAM polling tty driver (ttyHPM0)");
+--- a/drivers/tty/Makefile.baseline
++++ b/drivers/tty/Makefile
+@@ -30,3 +30,4 @@
+ 
+ obj-y += ipwireless/
+ 
++obj-y += hpmcucon.o
+--- a/hpmcu/exp/shim/src/trap_entry.S.baseline
++++ b/hpmcu/exp/shim/src/trap_entry.S
+@@ -40,70 +40,91 @@
+ 	.type _hpmcu_trap_entry, @function
+ 	.balign 4
+ _hpmcu_trap_entry:
+-	/* Free t0: t0 = old mscratch (kernel-owned value KS), mscratch = old t0. */
+-	csrrw	t0, mscratch, t0
+-	/* Park KS in mtvec (known constant _hpmcu_trap_entry) so t0 can be
+-	 * reloaded with our frame pointer.  mtvec is restored just below. */
+-	csrw	mtvec, t0
+-	la	t0, hpmcu_frame
++	/*
++	 * HPMCU M-mode-only fix: do not park mscratch in mtvec.  mtvec WARL
++	 * only keeps bits [31:6] (probe: 0x12345678 -> 0x12345640), so the
++	 * old round-trip truncated the kernel tp saved in mscratch.
++	 *
++	 * Entry state:
++	 *   t0..t31 original, mscratch = KS (kernel tp for a trap taken while
++	 *   the software "user" context runs in M-mode; 0 for a kernel trap),
++	 *   mtvec = SHIM_BASE = 0xFF6C1000, mepc/mcause/mtval valid.
++	 *
++	 * mtval is full-width writable (probe: 0xCAFEBABE read back exactly)
++	 * and is unused by syscalls/interrupts, so it is our temporary full
++	 * 32-bit parking slot for KS.  The original mtval for forwarded
++	 * faults is not preserved (recorded as 0; misaligned A emulation
++	 * supplies its own).  mepc, mcause, mstatus and mscratch are intact.
++	 */
++	csrrw	t0, mscratch, t0	/* t0=KS, mscratch=original t0 */
++	csrw	mtval, t0		/* park full KS in full-width mtval */
++	csrr	t0, mtvec		/* t0=SHIM_BASE (fixed constant) */
++	/*
++	 * Borrow two words at the bottom of the private trap stack as
++	 * temporary spill slots for original t1/t2 (absolute SHIM_BASE+0x7f0
++	 * and +0x7f4; the stack is not used until C runs below).
++	 */
++	sw	t1, 0x7f0(t0)
++	sw	t2, 0x7f4(t0)
++	la	t1, hpmcu_frame		/* t1 free: original t1 spilled */
++	mv	t2, t1			/* t2 = frame pointer */
++	lw	t1, 0x7f0(t0)		/* restore original t1 */
++	sw	t1, HPMCU_FRAME_X6(t2)	/* save original t1 into frame */
++	lw	t1, 0x7f4(t0)		/* original t2 */
++	sw	t1, HPMCU_FRAME_X7(t2)	/* save original t2 into frame */
+ 
+-	/* Save every GPR except t0 (still parked in mscratch). */
+-	sw	ra, HPMCU_FRAME_X1(t0)
+-	sw	sp, HPMCU_FRAME_X2(t0)
+-	sw	gp, HPMCU_FRAME_X3(t0)
+-	sw	tp, HPMCU_FRAME_X4(t0)
+-	sw	t1, HPMCU_FRAME_X6(t0)
+-	sw	t2, HPMCU_FRAME_X7(t0)
+-	sw	s0, HPMCU_FRAME_X8(t0)
+-	sw	s1, HPMCU_FRAME_X9(t0)
+-	sw	a0, HPMCU_FRAME_X10(t0)
+-	sw	a1, HPMCU_FRAME_X11(t0)
+-	sw	a2, HPMCU_FRAME_X12(t0)
+-	sw	a3, HPMCU_FRAME_X13(t0)
+-	sw	a4, HPMCU_FRAME_X14(t0)
+-	sw	a5, HPMCU_FRAME_X15(t0)
+-	sw	a6, HPMCU_FRAME_X16(t0)
+-	sw	a7, HPMCU_FRAME_X17(t0)
+-	sw	s2, HPMCU_FRAME_X18(t0)
+-	sw	s3, HPMCU_FRAME_X19(t0)
+-	sw	s4, HPMCU_FRAME_X20(t0)
+-	sw	s5, HPMCU_FRAME_X21(t0)
+-	sw	s6, HPMCU_FRAME_X22(t0)
+-	sw	s7, HPMCU_FRAME_X23(t0)
+-	sw	s8, HPMCU_FRAME_X24(t0)
+-	sw	s9, HPMCU_FRAME_X25(t0)
+-	sw	s10, HPMCU_FRAME_X26(t0)
+-	sw	s11, HPMCU_FRAME_X27(t0)
+-	sw	t3, HPMCU_FRAME_X28(t0)
+-	sw	t4, HPMCU_FRAME_X29(t0)
+-	sw	t5, HPMCU_FRAME_X30(t0)
+-	sw	t6, HPMCU_FRAME_X31(t0)
++	/* Save every remaining GPR.  t0(original) is in mscratch; t1/t2 done. */
++	sw	ra, HPMCU_FRAME_X1(t2)
++	sw	sp, HPMCU_FRAME_X2(t2)
++	sw	gp, HPMCU_FRAME_X3(t2)
++	sw	tp, HPMCU_FRAME_X4(t2)
++	sw	s0, HPMCU_FRAME_X8(t2)
++	sw	s1, HPMCU_FRAME_X9(t2)
++	sw	a0, HPMCU_FRAME_X10(t2)
++	sw	a1, HPMCU_FRAME_X11(t2)
++	sw	a2, HPMCU_FRAME_X12(t2)
++	sw	a3, HPMCU_FRAME_X13(t2)
++	sw	a4, HPMCU_FRAME_X14(t2)
++	sw	a5, HPMCU_FRAME_X15(t2)
++	sw	a6, HPMCU_FRAME_X16(t2)
++	sw	a7, HPMCU_FRAME_X17(t2)
++	sw	s2, HPMCU_FRAME_X18(t2)
++	sw	s3, HPMCU_FRAME_X19(t2)
++	sw	s4, HPMCU_FRAME_X20(t2)
++	sw	s5, HPMCU_FRAME_X21(t2)
++	sw	s6, HPMCU_FRAME_X22(t2)
++	sw	s7, HPMCU_FRAME_X23(t2)
++	sw	s8, HPMCU_FRAME_X24(t2)
++	sw	s9, HPMCU_FRAME_X25(t2)
++	sw	s10, HPMCU_FRAME_X26(t2)
++	sw	s11, HPMCU_FRAME_X27(t2)
++	sw	t3, HPMCU_FRAME_X28(t2)
++	sw	t4, HPMCU_FRAME_X29(t2)
++	sw	t5, HPMCU_FRAME_X30(t2)
++	sw	t6, HPMCU_FRAME_X31(t2)
+ 
+-	/* Recover original t0 from mscratch and publish it for the kernel
+-	 * return stub at the fixed forward slot. */
++	/* Recover original t0 from mscratch; publish to frame and forward slot
++	 * (hpmcu_forward_slot is the first word of .data at SHIM_BASE+0x800). */
+ 	csrr	t1, mscratch
+-	sw	t1, HPMCU_FRAME_X5(t0)
+-	la	t2, hpmcu_forward_slot
+-	sw	t1, 0(t2)
++	sw	t1, HPMCU_FRAME_X5(t2)
++	li	t0, 0xFF6C1800		/* hpmcu_forward_slot: fixed hand-off address */
++	sw	t1, 0(t0)
+ 
+-	/* KS was parked in mtvec: save it into the frame, then restore mtvec
+-	 * to our entry address immediately. */
+-	csrr	t1, mtvec
+-	sw	t1, HPMCU_FRAME_MSCRATCH(t0)
+-	la	t1, _hpmcu_trap_entry
+-	csrw	mtvec, t1
++	/* Save full-width KS from mtval into frame.MSCRATCH. */
++	csrr	t1, mtval
++	sw	t1, HPMCU_FRAME_MSCRATCH(t2)
+ 
+-	/* Save the trap CSRs.  Not mtval-dependent: dispatch reads the insn. */
++	/* Save trap CSRs.  Original mtval was consumed as KS parking. */
++	sw	zero, HPMCU_FRAME_MTVAL(t2)
+ 	csrr	t1, mepc
+-	sw	t1, HPMCU_FRAME_MEPC(t0)
++	sw	t1, HPMCU_FRAME_MEPC(t2)
+ 	csrr	t1, mcause
+-	sw	t1, HPMCU_FRAME_MCAUSE(t0)
+-	csrr	t1, mtval
+-	sw	t1, HPMCU_FRAME_MTVAL(t0)
++	sw	t1, HPMCU_FRAME_MCAUSE(t2)
+ 	csrr	t1, mstatus
+-	sw	t1, HPMCU_FRAME_MSTATUS(t0)
++	sw	t1, HPMCU_FRAME_MSTATUS(t2)
+ 
+ 	/* Switch to the private handler stack (MIE is 0 since trap entry). */
++	mv	t0, t2			/* t0 = &hpmcu_frame for C/exit */
+ 	la	sp, hpmcu_trap_stack
+ 	li	t1, HPMCU_TRAP_STACK_SIZE
+ 	add	sp, sp, t1

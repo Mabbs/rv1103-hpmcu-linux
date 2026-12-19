@@ -1,0 +1,9 @@
+hpmcu-linux: stopping resident HPMCU Linux...
+  HPMCU reset asserted: 0x0000001e; cache_status=0x00000009
+  GPIO3_DR_H=0x00000000; original state restored
+hpmcu-linux: stopped (HPMCU held in reset, SRAM state restored)
+stop_rc=0
+hpmcu-linux: stopped (HPMCU reset register 0x0000001e)
+status_rc=3
+hpmcu-linux: not running; use 'hpmcu-linux start' first
+enter_stopped_rc=1

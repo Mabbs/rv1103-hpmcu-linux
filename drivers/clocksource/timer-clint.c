@@ -25,9 +25,21 @@
 #include <asm/clint.h>
 #endif
 
-#define CLINT_IPI_OFF		0
-#define CLINT_TIMER_CMP_OFF	0x4000
-#define CLINT_TIMER_VAL_OFF	0xbff8
+/*
+ * HPMCU (RV1106/RV1103 SCR1-class core) adaptation:
+ * The machine timer is the SCR1 core timer at 0xFF1E0000 with a CLINT-like
+ * register layout but different offsets:
+ *   +0x00 CTRL (bit0 EN), +0x04 DIV,
+ *   +0x08 mtime lo, +0x0c mtime hi,
+ *   +0x10 mtimecmp lo, +0x14 mtimecmp hi.
+ * The 64-bit accesses below are emitted as two 32-bit lo/hi accesses on
+ * RV32 (include/linux/io-64-nonatomic-lo-hi.h), which matches the device.
+ * There is no CLINT IPI register: base+0 is TIMER_CTRL, so the UP-only
+ * IPI helpers must never write there (see below).
+ */
+#define CLINT_IPI_OFF		0	/* unused on HPMCU, see clint_*_ipi() */
+#define CLINT_TIMER_CMP_OFF	0x10
+#define CLINT_TIMER_VAL_OFF	0x8
 
 /* CLINT manages IPI and Timer for RISC-V M-mode  */
 static u32 __iomem *clint_ipi_base;
@@ -43,15 +55,19 @@ EXPORT_SYMBOL(clint_time_val);
 
 static void clint_send_ipi(const struct cpumask *target)
 {
-	unsigned int cpu;
-
-	for_each_cpu(cpu, target)
-		writel(1, clint_ipi_base + cpuid_to_hartid_map(cpu));
+	/*
+	 * HPMCU: UP-only, no CLINT IPI register. Never touch base+hartid:
+	 * that would overwrite SCR1 TIMER_CTRL/DIV/mtime.
+	 */
 }
 
 static void clint_clear_ipi(void)
 {
-	writel(0, clint_ipi_base + cpuid_to_hartid_map(smp_processor_id()));
+	/*
+	 * HPMCU: must be a no-op. The upstream write of 0 to base+0 would
+	 * disable the SCR1 timer (TIMER_CTRL is at offset 0 instead of the
+	 * CLINT msip register at offset 0).
+	 */
 }
 
 static struct riscv_ipi_ops clint_ipi_ops = {
@@ -120,6 +136,8 @@ static int clint_timer_starting_cpu(unsigned int cpu)
 {
 	struct clock_event_device *ce = per_cpu_ptr(&clint_clock_event, cpu);
 
+	*(volatile u32 *)0xFF6F2184UL = 0x48440000u + cpu; /* HPMCU: clockevent starting */
+
 	ce->cpumask = cpumask_of(cpu);
 	clockevents_config_and_register(ce, clint_timer_freq, 100, 0x7fffffff);
 
@@ -137,6 +155,8 @@ static int clint_timer_dying_cpu(unsigned int cpu)
 static irqreturn_t clint_timer_interrupt(int irq, void *dev_id)
 {
 	struct clock_event_device *evdev = this_cpu_ptr(&clint_clock_event);
+
+	(*(volatile u32 *)0xFF6F2180UL)++; /* HPMCU: count delivered timer IRQs */
 
 	csr_clear(CSR_IE, IE_TIE);
 	evdev->event_handler(evdev);

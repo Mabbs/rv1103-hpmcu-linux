@@ -1,0 +1,14 @@
+~ # echo FIRST_SESSION_SHELL_PID=$$
+FIRST_SESSION_SHELL_PID=22
+~ # ls / | head -6
+id
+bin
+dev
+etc
+init
+linuxrc
+proc
+~ # id
+uid=0 gid=0
+~ # exit
+[hush exited rc=0; HPMCU Linux stays resident]

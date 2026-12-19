@@ -1,0 +1,74 @@
+HPMCU Linux 8 MB -> 16 MB relocation patch (2026-12-20)
+TF boot DTB v4 -> v5: expand reserved-memory to 0x03000000..0x03ffffff
+--- a/artifacts/tf/boot-patched-v4.dts
++++ b/artifacts/tf/boot-patched-v5.dts
+@@ -1850,8 +1850,8 @@
+ 		#size-cells = <0x01>;
+ 		ranges;
+ 
+-		hpmcu_ram@3800000 {
+-			reg = <0x03800000 0x00800000>;
++		hpmcu_ram@3000000 {
++			reg = <0x03000000 0x01000000>;
+ 			no-map;
+ 		};
+ 	};
+
+Kernel Kconfig default PAGE_OFFSET for !MMU: 0x03800000 -> 0x03000000
+--- a/arch/riscv/Kconfig.before16
++++ b/arch/riscv/Kconfig
+@@ -167,7 +167,7 @@
+ config PAGE_OFFSET
+ 	hex
+ 	default 0xC0000000 if 32BIT && MMU
+-	default 0x03800000 if !MMU
++	default 0x03000000 if !MMU
+ 	default 0xff60000000000000 if 64BIT
+ 
+ config KASAN_SHADOW_OFFSET
+
+Trampoline KERNEL_BASE 0x03800000 -> 0x03000000
+--- a/hpmcu/exp/linux_boot.S
++++ b/hpmcu/exp/linux_boot16.S
+@@ -2,12 +2,12 @@
+  * HPMCU Linux boot trampoline (runs from on-chip SRAM 0xFF6C0000).
+  * - starts the SCR1 machine timer at 1 MHz with a far-future compare
+  * - passes a0 = hartid 0, a1 = physical DTB pointer
+- * - jumps to the kernel Image linked at 0x03800000 (first 8 MB reserved DDR)
++ * - jumps to the kernel Image linked at 0x03000000 (start of the 16 MB reserved DDR window 0x03000000..0x03ffffff)
+  * Cache remains in reset/bypass state. No stack is relied upon by Linux head.S,
+  * but sp is pointed at a free area below the DTB for safety.
+  */
+     .equ TIMER_BASE, 0xFF1E0000
+-    .equ KERNEL_BASE, 0x03800000
++    .equ KERNEL_BASE, 0x03000000
+     .equ DTB_ADDR,    0x03FF0000
+     .section .text.start, "ax", @progbits
+     .globl _start
+
+HPMCU DTB memory node 8MB -> 16MB
+--- a/hpmcu.dts.8m
++++ b/hpmcu16.dts
+@@ -3,8 +3,8 @@
+  * Device tree for Linux running in M-mode on the RV1106/RV1103 HPMCU
+  * (SCR1-class RV32IMC core, no MMU, no A extension - A is trap-emulated).
+  *
+- * Memory layout of the reserved 8 MiB DDR window:
+- *   0x03800000 .. 0x03feffff  Linux (Image loaded at 0x03800000, heap after _end)
++ * Memory layout of the reserved 16 MiB DDR window (0x03000000..0x03ffffff):
++ *   0x03000000 .. 0x03feffff  Linux (Image loaded at 0x03000000, heap after _end)
+  *   0x03ff0000 .. 0x03ffffff  DTB (loaded by the SRAM trampoline; a1 = 0x03ff0000)
+  *
+  * The "clint" node describes the SCR1 core timer at 0xFF1E0000, which
+@@ -24,9 +24,9 @@
+ 		bootargs = "rw earlycon=uart8250,mmio32,0xff4c0000 console=ttyS0,115200n8";
+ 	};
+ 
+-	memory@3800000 {
++	memory@3000000 {
+ 		device_type = "memory";
+-		reg = <0x0 0x03800000 0x0 0x00800000>;
++		reg = <0x0 0x03000000 0x0 0x01000000>;
+ 	};
+ 
+ 	cpus {

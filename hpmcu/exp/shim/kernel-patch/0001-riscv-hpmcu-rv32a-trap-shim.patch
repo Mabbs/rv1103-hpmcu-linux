@@ -1,0 +1,46 @@
+--- a/arch/riscv/kernel/head.S	2026-12-19 23:18:34
++++ b/arch/riscv/kernel/head.S	2026-12-19 23:18:34
+@@ -175,7 +175,14 @@
+ .align 2
+ setup_trap_vector:
+ 	/* Set trap vector to exception handler */
+-	la a0, handle_exception
++	/*
++	 * HPMCU: install the SRAM RV32A trap shim (firmware at 0xFF6C1000)
++	 * instead of handle_exception.  The shim emulates LR.W/SC.W/AMO*.W
++	 * and forwards every other trap to handle_exception with all GPRs
++	 * and CSRs restored.  This write also replaces the temporary
++	 * mtvec=pmp_done left behind by the M-mode PMP probe above.
++	 */
++	li a0, 0xFF6C1000
+ 	csrw CSR_TVEC, a0
+ 
+ 	/*
+--- a/arch/riscv/kernel/entry.S	2026-12-19 23:18:34
++++ b/arch/riscv/kernel/entry.S	2026-12-19 23:18:34
+@@ -18,6 +18,25 @@
+ .set resume_kernel, restore_all
+ #endif
+ 
++/*
++ * HPMCU RV32A trap shim return stub (shim loaded in SRAM at 0xFF6C1000).
++ *
++ * Reached only from the shim's forwarded-trap path.  At this point every
++ * GPR except t0 is already restored, all CSRs (mepc, mcause, mtval,
++ * mstatus, mscratch, mtvec) hold exactly their trap-entry values, and t0
++ * holds the address of this stub.  The shim saved the interrupted
++ * context's original t0 at the fixed SRAM word 0xFF6C1800 (the first word
++ * of the shim's .data, see hpmcu/exp/shim/shim.ld).  Reload it, then fall
++ * through to handle_exception with the complete register/CSR state intact.
++ * No other register or CSR is clobbered; the branch is PC-relative and
++ * therefore always in range (the stub is adjacent to handle_exception).
++ */
++ENTRY(_hpmcu_fwd_stub)
++	li	t0, 0xFF6C1800
++	lw	t0, 0(t0)
++	j	handle_exception
++END(_hpmcu_fwd_stub)
++
+ ENTRY(handle_exception)
+ 	/*
+ 	 * If coming from userspace, preserve the user thread pointer and load

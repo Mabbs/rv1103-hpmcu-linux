@@ -1,0 +1,63 @@
+== booting HPMCU through hpmcu_linux_run.py --keep ==
+[   10.672664] hpmcucon: ttyHPM0 registered (tty_port + flip buffers, RX poll 10ms, SRAM rings 0xff6f4000/0xff6f5000)
+[   11.066854] Run /init as init process
+[   12.731725] HPMCU-BOOT: minimal BusyBox init, devtmpfs mounted
+== attaching to ttyHPM0 via SRAM rings ==
+echo HELLO_16MB_HPMCU
+ls /
+~ # echo HELLO_16MB_HPMCU
+HELLO_16MB_HPMCU
+~ # ls /
+[1;34mbin[m      [1;34metc[m      [1;36mlinuxrc[m  [1;34mroot[m     [1;34msys[m      [1;34musr[m
+[1;34mdev[m      [1;32minit[m     [1;34mproc[m     [1;34msbin[m     [1;34mtmp[m      [1;34mvar[m
+~ # echo ls_rc=$?
+ls_rc=0
+~ # ls /bin | head -8
+id
+arch
+base32
+busybox
+cat
+chgrp
+chmod
+chown
+cp
+~ # id
+uid=0 gid=0
+~ # uname -a
+Linux hpmcu 6.1.14-hpmcu #21 Sun Dec 20 00:56:31 CST 2026 riscv32 GNU/Linux
+~ # cat /proc/meminfo | head -4
+free
+MemTotal:          14096 kB
+MemFree:            9020 kB
+MemAvailable:       8424 kB
+Buffers:               0 kB
+~ # free
+              total        used        free      shared  buff/cache   available
+Mem:          14096        2844        9728           0        1524        9124
+~ # ps
+  PID USER       VSZ STAT COMMAND
+    1 0          704 S    {init} /bin/busybox sh /init
+    2 0            0 SW   [kthreadd]
+    3 0            0 IW<  [slub_flushwq]
+    4 0            0 IW   [kworker/0:0-eve]
+    5 0            0 IW<  [kworker/0:0H]
+    6 0            0 IW   [kworker/u2:0-ev]
+    7 0            0 IW<  [mm_percpu_wq]
+    8 0            0 SW   [ksoftirqd/0]
+    9 0            0 SW   [kdevtmpfs]
+   10 0            0 IW<  [writeback]
+   11 0            0 SW   [kswapd0]
+   12 0            0 IW   [kworker/u2:1-ev]
+   13 0            0 IW   [kworker/u2:2-ev]
+   14 0            0 IW   [kworker/0:1-eve]
+   22 0          724 S    /bin/busybox hush
+   31 0          704 R    ps
+~ # echo STILL_ALIVE=$$
+STILL_ALIVE=22
+~ # exit
+[hush exited rc=0]
+
+== stop HPMCU and restore ARM/SRAM state ==
+HPMCU reset asserted: 0x0000001e; cache_status=0x00000009
+GPIO3_DR_H=0x00000000; original state restored

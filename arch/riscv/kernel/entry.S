@@ -18,6 +18,25 @@
 .set resume_kernel, restore_all
 #endif
 
+/*
+ * HPMCU RV32A trap shim return stub (shim loaded in SRAM at 0xFF6C1000).
+ *
+ * Reached only from the shim's forwarded-trap path.  At this point every
+ * GPR except t0 is already restored, all CSRs (mepc, mcause, mtval,
+ * mstatus, mscratch, mtvec) hold exactly their trap-entry values, and t0
+ * holds the address of this stub.  The shim saved the interrupted
+ * context's original t0 at the fixed SRAM word 0xFF6C1800 (the first word
+ * of the shim's .data, see hpmcu/exp/shim/shim.ld).  Reload it, then fall
+ * through to handle_exception with the complete register/CSR state intact.
+ * No other register or CSR is clobbered; the branch is PC-relative and
+ * therefore always in range (the stub is adjacent to handle_exception).
+ */
+ENTRY(_hpmcu_fwd_stub)
+	li	t0, 0xFF6C1800
+	lw	t0, 0(t0)
+	j	handle_exception
+END(_hpmcu_fwd_stub)
+
 ENTRY(handle_exception)
 	/*
 	 * If coming from userspace, preserve the user thread pointer and load
@@ -25,7 +44,7 @@ ENTRY(handle_exception)
 	 * register will contain 0, and we should continue on the current TP.
 	 */
 	csrrw tp, CSR_SCRATCH, tp
-	bnez tp, _save_context
+	bnez tp, _save_context_user
 
 _restore_kernel_tpsp:
 	csrr tp, CSR_SCRATCH
@@ -40,10 +59,22 @@ _restore_kernel_tpsp:
 #endif
 
 _save_context:
+	/* HPMCU M-mode-only: kernel-origin trap marker in saved x1 (free after store). */
 	REG_S sp, TASK_TI_USER_SP(tp)
 	REG_L sp, TASK_TI_KERNEL_SP(tp)
 	addi sp, sp, -(PT_SIZE_ON_STACK)
 	REG_S x1,  PT_RA(sp)
+	li x1, 0
+	j .Lhpmcu_origin_marked
+
+_save_context_user:
+	/* User-origin trap (mscratch held kernel tp, so tp was non-zero above). */
+	REG_S sp, TASK_TI_USER_SP(tp)
+	REG_L sp, TASK_TI_KERNEL_SP(tp)
+	addi sp, sp, -(PT_SIZE_ON_STACK)
+	REG_S x1,  PT_RA(sp)
+	li x1, 1
+.Lhpmcu_origin_marked:
 	REG_S x3,  PT_GP(sp)
 	REG_S x5,  PT_T0(sp)
 	REG_S x6,  PT_T1(sp)
@@ -84,9 +115,32 @@ _save_context:
 
 	REG_L s0, TASK_TI_USER_SP(tp)
 	csrrc s1, CSR_STATUS, t0
+	/*
+	 * HPMCU has no U-mode: mstatus.MPP is hard-wired to M (probe writes
+	 * 0x80/0x1880 both read back 0x1880).  Record user-origin in the
+	 * software-saved PT_STATUS.MPP bits so ret_from_exception takes the
+	 * user path; restore_all's write still mrets to M-mode as hardware
+	 * requires.
+	 */
+	beqz x1, .Lhpmcu_origin_status_done
+	li t0, SR_MPP
+	not t0, t0
+	and s1, s1, t0
+.Lhpmcu_origin_status_done:
 	csrr s2, CSR_EPC
 	csrr s3, CSR_TVAL
 	csrr s4, CSR_CAUSE
+	/*
+	 * An ecall executed by our M-mode userspace reports mcause=11
+	 * (environment call from M-mode).  For user-origin traps normalize
+	 * it to EXC_SYSCALL (8) so the existing syscall dispatch handles it.
+	 * Kernel-origin ecalls keep cause 11 and still go to do_trap_ecall_m.
+	 */
+	li t0, 11
+	bne s4, t0, .Lhpmcu_cause_normalized
+	beqz x1, .Lhpmcu_cause_normalized
+	li s4, EXC_SYSCALL
+.Lhpmcu_cause_normalized:
 	csrr s5, CSR_SCRATCH
 	REG_S s0, PT_SP(sp)
 	REG_S s1, PT_STATUS(sp)

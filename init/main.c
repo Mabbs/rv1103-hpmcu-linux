@@ -680,18 +680,27 @@ static void __init setup_command_line(char *command_line)
 
 static __initdata DECLARE_COMPLETION(kthreadd_done);
 
+/*
+ * HPMCU bring-up milestones: u32 0x48440000+index at on-chip SRAM
+ * 0xFF6F2000 + 4*index, read by the ARM-side test harness via /dev/mem.
+ */
+#define HPMCU_TRACE(idx) do { *(volatile u32 *)(0xFF6F2000UL + 4 * (idx)) = 0x48440000u + (idx); } while (0)
+
 noinline void __ref rest_init(void)
 {
+	HPMCU_TRACE(33);
 	struct task_struct *tsk;
 	int pid;
 
 	rcu_scheduler_starting();
+	HPMCU_TRACE(34);
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
 	 * the init task will end up wanting to create kthreads, which, if
 	 * we schedule it before we create kthreadd, will OOPS.
 	 */
 	pid = user_mode_thread(kernel_init, NULL, CLONE_FS);
+	HPMCU_TRACE(35);
 	/*
 	 * Pin init on the boot CPU. Task migration is not properly working
 	 * until sched_init_smp() has been run. It will set the allowed
@@ -701,10 +710,12 @@ noinline void __ref rest_init(void)
 	tsk = find_task_by_pid_ns(pid, &init_pid_ns);
 	tsk->flags |= PF_NO_SETAFFINITY;
 	set_cpus_allowed_ptr(tsk, cpumask_of(smp_processor_id()));
+	HPMCU_TRACE(36);
 	rcu_read_unlock();
 
 	numa_default_policy();
 	pid = kernel_thread(kthreadd, NULL, CLONE_FS | CLONE_FILES);
+	HPMCU_TRACE(37);
 	rcu_read_lock();
 	kthreadd_task = find_task_by_pid_ns(pid, &init_pid_ns);
 	rcu_read_unlock();
@@ -719,13 +730,16 @@ noinline void __ref rest_init(void)
 	system_state = SYSTEM_SCHEDULING;
 
 	complete(&kthreadd_done);
+	HPMCU_TRACE(38);
 
 	/*
 	 * The boot idle thread must execute schedule()
 	 * at least once to get things moving:
 	 */
+	HPMCU_TRACE(39);
 	schedule_preempt_disabled();
 	/* Call into cpu_idle with preempt disabled */
+	HPMCU_TRACE(40);
 	cpu_startup_entry(CPUHP_ONLINE);
 }
 
@@ -957,6 +971,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	pr_notice("%s", linux_banner);
 	early_security_init();
 	setup_arch(&command_line);
+	HPMCU_TRACE(20);
 	setup_boot_config();
 	setup_command_line(command_line);
 	setup_nr_cpu_ids();
@@ -995,6 +1010,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_init();
+	HPMCU_TRACE(21);
 
 	ftrace_init();
 
@@ -1007,6 +1023,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	 * time - but meanwhile we still have a functioning scheduler.
 	 */
 	sched_init();
+	HPMCU_TRACE(22);
 
 	if (WARN(!irqs_disabled(),
 		 "Interrupts were enabled *very* early, fixing it\n"))
@@ -1026,8 +1043,10 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	 * workqueue_init().
 	 */
 	workqueue_init_early();
+	HPMCU_TRACE(23);
 
 	rcu_init();
+	HPMCU_TRACE(24);
 
 	/* Trace events are available after this */
 	trace_init();
@@ -1047,6 +1066,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	softirq_init();
 	timekeeping_init();
 	time_init();
+	HPMCU_TRACE(25);
 
 	/* This must be after timekeeping is initialized */
 	random_init();
@@ -1062,6 +1082,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 
 	early_boot_irqs_disabled = false;
 	local_irq_enable();
+	HPMCU_TRACE(26);
 
 	kmem_cache_init_late();
 
@@ -1071,6 +1092,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	 * this. But we do want output early, in case something goes wrong.
 	 */
 	console_init();
+	HPMCU_TRACE(27);
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -1108,6 +1130,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 		late_time_init();
 	sched_clock_init();
 	calibrate_delay();
+	HPMCU_TRACE(28);
 	pid_idr_init();
 	anon_vma_init();
 #ifdef CONFIG_X86
@@ -1117,6 +1140,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	thread_stack_cache_init();
 	cred_init();
 	fork_init();
+	HPMCU_TRACE(29);
 	proc_caches_init();
 	uts_ns_init();
 	key_init();
@@ -1124,6 +1148,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	dbg_late_init();
 	net_ns_init();
 	vfs_caches_init();
+	HPMCU_TRACE(30);
 	pagecache_init();
 	signals_init();
 	seq_file_init();
@@ -1131,6 +1156,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	nsfs_init();
 	cpuset_init();
 	cgroup_init();
+	HPMCU_TRACE(31);
 	taskstats_init_early();
 	delayacct_init();
 
@@ -1142,6 +1168,7 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	kcsan_init();
 
 	/* Do the rest non-__init'ed, we're now alive */
+	HPMCU_TRACE(32);
 	arch_call_rest_init();
 
 	prevent_tail_call_optimization();
@@ -1293,6 +1320,15 @@ static inline void do_trace_initcall_finish(initcall_t fn, int ret)
 int __init_or_module do_one_initcall(initcall_t fn)
 {
 	int count = preempt_count();
+	/* HPMCU bring-up: append attempted initcall function address to SRAM log at 0xFF6F2200. */
+	{
+		volatile u32 *hlog = (volatile u32 *)0xFF6F2200UL;
+		u32 hn = hlog[0];
+		if (hn < 240) {
+			hlog[2 + hn] = (u32)(unsigned long)fn;
+			hlog[0] = hn + 1;
+		}
+	}
 	char msgbuf[64];
 	int ret;
 
@@ -1509,14 +1545,17 @@ void __weak free_initmem(void)
 
 static int __ref kernel_init(void *unused)
 {
+	HPMCU_TRACE(55);
 	int ret;
 
 	/*
 	 * Wait until kthreadd is all set-up.
 	 */
 	wait_for_completion(&kthreadd_done);
+	HPMCU_TRACE(56);
 
 	kernel_init_freeable();
+	HPMCU_TRACE(57);
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
 
@@ -1526,6 +1565,7 @@ static int __ref kernel_init(void *unused)
 	kgdb_free_init_mem();
 	exit_boot_config();
 	free_initmem();
+	HPMCU_TRACE(58);
 	mark_readonly();
 
 	/*
@@ -1538,10 +1578,13 @@ static int __ref kernel_init(void *unused)
 	numa_default_policy();
 
 	rcu_end_inkernel_boot();
+	HPMCU_TRACE(59);
 
 	do_sysctl_args();
 
 	if (ramdisk_execute_command) {
+	HPMCU_TRACE(60);
+	HPMCU_TRACE(61);
 		ret = run_init_process(ramdisk_execute_command);
 		if (!ret)
 			return 0;
@@ -1599,6 +1642,7 @@ void __init console_on_rootfs(void)
 
 static noinline void __init kernel_init_freeable(void)
 {
+	HPMCU_TRACE(41);
 	/* Now the scheduler is fully set up and can do blocking allocations */
 	gfp_allowed_mask = __GFP_BITS_MASK;
 
@@ -1612,28 +1656,40 @@ static noinline void __init kernel_init_freeable(void)
 	smp_prepare_cpus(setup_max_cpus);
 
 	workqueue_init();
+	HPMCU_TRACE(42);
 
 	init_mm_internals();
+	HPMCU_TRACE(43);
 
 	rcu_init_tasks_generic();
+	HPMCU_TRACE(44);
 	do_pre_smp_initcalls();
+	HPMCU_TRACE(45);
 	lockup_detector_init();
+	HPMCU_TRACE(46);
 
 	smp_init();
+	HPMCU_TRACE(47);
 	sched_init_smp();
+	HPMCU_TRACE(48);
 
 	padata_init();
+	HPMCU_TRACE(49);
 	page_alloc_init_late();
+	HPMCU_TRACE(50);
 	/* Initialize page ext after all struct pages are initialized. */
 	if (!early_page_ext_enabled())
 		page_ext_init();
 
 	do_basic_setup();
+	HPMCU_TRACE(52);
 
 	kunit_run_all_tests();
 
 	wait_for_initramfs();
+	HPMCU_TRACE(53);
 	console_on_rootfs();
+	HPMCU_TRACE(54);
 
 	/*
 	 * check if there is an early userspace init.  If yes, let it do all

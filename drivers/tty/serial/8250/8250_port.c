@@ -3306,6 +3306,34 @@ EXPORT_SYMBOL_GPL(serial8250_set_defaults);
 
 #ifdef CONFIG_SERIAL_8250_CONSOLE
 
+/*
+ * HPMCU bring-up debug mirror (not upstream): copy every console byte into a
+ * 4 KiB ring in on-chip SRAM that the ARM control processor can read via
+ * /dev/mem. Layout: u32 head at 0xFF6F0000, bytes wrap at 0xFF6F0004.
+ * SRAM is outside the HPMCU Linux RAM window and is uncached while the
+ * SCR1 cache stays in its reset bypass state.
+ */
+#define HPMCU_DBG_HEAD (*(volatile u32 *)0xFF6F0000UL)
+#define HPMCU_DBG_RING ((volatile u8 *)0xFF6F0004UL)
+#define HPMCU_DBG_MAGIC (*(volatile u32 *)0xFF6F1004UL)
+#define HPMCU_DBG_MAGIC_VAL 0x48504D43U /* "HPMC" */
+static void hpmcu_dbg_write(const char *s, unsigned int count)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		u32 h;
+
+		if (HPMCU_DBG_MAGIC != HPMCU_DBG_MAGIC_VAL) {
+			HPMCU_DBG_HEAD = 0;
+			HPMCU_DBG_MAGIC = HPMCU_DBG_MAGIC_VAL;
+		}
+		h = HPMCU_DBG_HEAD;
+		HPMCU_DBG_RING[h & 0xFFF] = (u8)s[i];
+		HPMCU_DBG_HEAD = h + 1;
+	}
+}
+
 static void serial8250_console_putchar(struct uart_port *port, unsigned char ch)
 {
 	struct uart_8250_port *up = up_to_u8250p(port);
@@ -3388,6 +3416,7 @@ void serial8250_console_write(struct uart_8250_port *up, const char *s,
 	int locked = 1;
 
 	touch_nmi_watchdog();
+	hpmcu_dbg_write(s, count);
 
 	if (oops_in_progress)
 		locked = spin_trylock_irqsave(&port->lock, flags);
